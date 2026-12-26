@@ -32,6 +32,7 @@ jobs:
           bash --noprofile --norc -n release.sh
           python3 -I - <<'PY'
           import ast
+          import shlex
           from pathlib import Path
           import re
 
@@ -50,8 +51,30 @@ jobs:
           fields = {k.value for k in manifest.keys if isinstance(k, ast.Constant)}
           if not {"repository", "version", "tag", "revision", "releaseId", "assets", "schemaVersion"} <= fields:
               raise SystemExit("发布清单缺少必要字段")
-          upload = next(line for line in source.splitlines() if line.startswith("gh release create "))
-          for filename in ("package.tar.gz", "SHA256SUMS", "manifest.json"):
-              if filename not in code or filename not in upload:
-                  raise SystemExit(f"附件生成与上传不匹配 {filename}")
+          required = {"package.tar.gz", "SHA256SUMS", "manifest.json"}
+          if any(name not in code for name in required):
+              raise SystemExit("缺少生成附件的步骤")
+
+          def verify_commands(script):
+              commands = []
+              for line in script.replace(chr(92) + chr(10), " ").splitlines():
+                  if re.match(r"^\s*gh\s+release\s+create(?:\s|$)", line):
+                      commands.append(shlex.split(line, comments=True))
+              if not commands:
+                  raise ValueError("找不到发布命令")
+              for command in commands:
+                  paths = {Path(arg).name for arg in command[3:] if arg.startswith(("$out/", "${out}/"))}
+                  if not required <= paths:
+                      raise ValueError("发布命令缺少必要附件")
+
+          good = "gh release create v1 $out/manifest.json $out/package.tar.gz $out/SHA256SUMS"
+          bad = "gh release create v1 $out/manifest.json"
+          verify_commands(good + "\n" + good)
+          for sample in ("", bad + "\n" + good, good + "\n" + bad):
+              try:
+                  verify_commands(sample)
+              except ValueError:
+                  continue
+              raise SystemExit("未拒绝不完整的发布命令")
+          verify_commands(source)
           PY
